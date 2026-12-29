@@ -8,7 +8,6 @@ import { writeFileSync } from 'node:fs';
 
 const key = process.env.TMDB_KEY;
 if (!key) throw new Error('TMDB_KEY is missing');
-const PAGES = 15; // of 20 titles
 
 async function page(path, language, n, extra) {
   for (let attempt = 1; ; attempt++) {
@@ -22,8 +21,10 @@ async function page(path, language, n, extra) {
   }
 }
 
-async function list(path, extra = {}) {
-  const pages = Array.from({ length: PAGES }, (_, i) => i + 1);
+// [count]: pages of 20 titles. [prior]: titles with few votes count for less,
+// as if each had this many more votes of an average 7.
+async function list(path, count, extra = {}, prior = 0) {
+  const pages = Array.from({ length: count }, (_, i) => i + 1);
   const read = async (language) => {
     const all = [];
     for (const n of pages) all.push(...await page(path, language, n, extra));
@@ -31,6 +32,10 @@ async function list(path, extra = {}) {
   };
   const [german, english] = await Promise.all([read('de-DE'), read('en-US')]);
   const names = new Map(english.map((e) => [e.id, e.title ?? e.name]));
+  if (prior) {
+    const score = (e) => (e.vote_average * e.vote_count + 7 * prior) / (e.vote_count + prior);
+    german.sort((a, b) => score(b) - score(a));
+  }
   const seen = new Set();
   const out = [];
   for (const e of german) {
@@ -45,14 +50,15 @@ async function list(path, extra = {}) {
 }
 
 const charts = { version: 1, updated: new Date().toISOString().slice(0, 10) };
-for (const [name, kind, votes] of [['movies', 'movie', 5000], ['series', 'tv', 1500]]) {
+// The best ones: enough for a „Top 250“ of what the provider has.
+for (const [name, kind, votes, prior] of [['movies', 'movie', 5000, 0], ['series', 'tv', 800, 700]]) {
   charts[name] = {
-    popular: await list(`trending/${kind}/week`),
+    popular: await list(`trending/${kind}/week`, 15),
     // Not TMDB's own „top rated“: there a new title gets far with few votes.
-    best: await list(`discover/${kind}`, {
+    best: await list(`discover/${kind}`, 50, {
       sort_by: 'vote_average.desc',
       'vote_count.gte': votes,
-    }),
+    }, prior),
   };
 }
 writeFileSync('charts.json', JSON.stringify(charts));
